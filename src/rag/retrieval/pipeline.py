@@ -16,13 +16,14 @@ from qdrant_client import QdrantClient
 
 from rag.core.config import PROJECT_ROOT, Settings
 from rag.core.errors import RetrievalError
-from rag.core.interfaces import EmbeddingClient, Reranker
+from rag.core.interfaces import EmbeddingClient, LLMClient, Reranker
 from rag.core.trace import RequestTrace, open_span
 from rag.indexing.records import ChunkRecord, load_chunk_records, validate_records
 from rag.retrieval.bm25 import BM25Index
 from rag.retrieval.dense import dense_search, require_collection
 from rag.retrieval.filters import MetadataFilter
 from rag.retrieval.fusion import reciprocal_rank_fusion
+from rag.retrieval.hyde import HyDEExpander
 from rag.retrieval.types import RetrievedChunk
 
 
@@ -47,6 +48,7 @@ class Retriever:
         client: QdrantClient,
         reranker: Reranker,
         settings: Settings,
+        llm: LLMClient | None = None,
     ) -> None:
         validate_records(records)
         if embedder.dimension != settings.embeddings.dimension:
@@ -66,6 +68,11 @@ class Retriever:
         self._client = client
         self._reranker = reranker
         self._settings = settings
+        self._hyde: HyDEExpander | None = (
+            HyDEExpander(llm, max_tokens=retrieval.hyde.max_tokens)
+            if retrieval.hyde.enabled and llm is not None
+            else None
+        )
 
     def retrieve(
         self,
@@ -89,8 +96,24 @@ class Retriever:
             raise ValueError("top_k must be less than or equal to top_n")
         allowed = self._allowed(metadata_filter)
 
+        # HyDE: embed a hypothetical answer passage instead of the raw query.
+        # Falls back to query embedding when disabled or when the LLM call fails.
+        dense_text = cleaned
+        hyde_active = False
+        if self._hyde is not None:
+            with open_span(trace, "retrieval.hyde", observation="span") as span:
+                hypothetical = self._hyde.expand(cleaned, trace=trace)
+                hyde_active = hypothetical is not None
+                span.set(generated=hyde_active)
+            if hypothetical is not None:
+                dense_text = hypothetical
+
         with open_span(trace, "retrieval.dense", observation="retriever") as span:
-            vector = self._embedder.embed_query(cleaned, trace=trace)
+            vector = (
+                self._embedder.embed_passages([dense_text], trace=trace)[0]
+                if hyde_active
+                else self._embedder.embed_query(cleaned, trace=trace)
+            )
             dense_hits = dense_search(
                 self._client,
                 self._settings.qdrant,
@@ -164,13 +187,15 @@ def open_retriever(
     embedder: EmbeddingClient | None = None,
     client: QdrantClient | None = None,
     reranker: Reranker | None = None,
+    llm: LLMClient | None = None,
 ) -> Retriever:
     """Load the chunk file, check it matches Qdrant, and build a retriever.
 
     The weights for the embedder and the reranker load on the first query.
+    When hyde.enabled is true, an LLM client is built and passed to the retriever.
     """
 
-    from rag.core.clients import build_embedding_client, build_reranker
+    from rag.core.clients import build_embedding_client, build_llm_client, build_reranker
     from rag.indexing.store import build_qdrant_client
 
     directory = processed_dir if processed_dir is not None else PROJECT_ROOT / "data" / "processed"
@@ -181,12 +206,16 @@ def open_retriever(
     qdrant = client if client is not None else build_qdrant_client(settings.qdrant)
     ranker = reranker if reranker is not None else build_reranker(settings)
     require_collection(qdrant, settings.qdrant, len(loaded))
+    llm_client: LLMClient | None = None
+    if settings.retrieval.hyde.enabled:
+        llm_client = llm if llm is not None else build_llm_client(settings)
     return Retriever(
         loaded,
         embedder=vector_client,
         client=qdrant,
         reranker=ranker,
         settings=settings,
+        llm=llm_client,
     )
 
 

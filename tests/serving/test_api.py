@@ -355,7 +355,8 @@ class _JsonLLM(LLMClient):
         self._content = content
         self.calls = 0
 
-    def complete(self, messages, *, temperature=None, max_tokens=None, trace=None):
+    def complete(self, messages, *, temperature=None, max_tokens=None,
+                 disable_reasoning=False, trace=None):
         self.calls += 1
         if trace is not None:
             trace.record(
@@ -374,10 +375,12 @@ class _BrokenLLM(LLMClient):
     def __init__(self, error: Exception) -> None:
         self._error = error
 
-    def complete(self, messages, *, temperature=None, max_tokens=None, trace=None):
+    def complete(self, messages, *, temperature=None, max_tokens=None,
+                 disable_reasoning=False, trace=None):
         raise self._error
 
-    def stream(self, messages, *, temperature=None, max_tokens=None, trace=None):
+    def stream(self, messages, *, temperature=None, max_tokens=None,
+               disable_reasoning=False, trace=None):
         raise self._error
         yield  # pragma: no cover
 

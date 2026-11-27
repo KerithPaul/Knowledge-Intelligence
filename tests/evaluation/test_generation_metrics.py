@@ -128,7 +128,8 @@ class _ScriptedLLM(LLMClient):
         self._replies = list(replies)
         self.calls: list[tuple[list[LLMMessage], int | None]] = []
 
-    def complete(self, messages, *, temperature=None, max_tokens=None, trace=None):
+    def complete(self, messages, *, temperature=None, max_tokens=None,
+                 disable_reasoning=False, trace=None):
         self.calls.append((list(messages), max_tokens))
         return LLMResponse(
             content=self._replies.pop(0),

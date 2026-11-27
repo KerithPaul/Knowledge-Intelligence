@@ -68,6 +68,19 @@ class ChunkingSettings(BaseModel):
         return self
 
 
+class HyDESettings(BaseModel):
+    """Hypothetical Document Embeddings for dense retrieval.
+
+    When enabled, the LLM generates a short documentation passage that would
+    answer the query. That passage is embedded as a passage (no query prefix)
+    and used for dense search instead of the raw query vector. BM25 still uses
+    the original query. Failure falls back to normal query embedding silently.
+    """
+
+    enabled: bool = False
+    max_tokens: int = Field(default=400, gt=0)
+
+
 class RetrievalSettings(BaseModel):
     """Candidate pool, final cut, RRF constant, and BM25 knobs.
 
@@ -81,6 +94,7 @@ class RetrievalSettings(BaseModel):
     # Lucene defaults. k1 saturates repeated terms. b is the length penalty.
     bm25_k1: float = Field(default=1.2, gt=0)
     bm25_b: float = Field(default=0.75, ge=0.0, le=1.0)
+    hyde: HyDESettings = Field(default_factory=HyDESettings)
 
     @model_validator(mode="after")
     def top_k_fits_in_the_candidate_pool(self) -> "RetrievalSettings":

@@ -41,7 +41,7 @@ knowledge-intelligence/
 | `chunking/` | `chunking/chunker.py`, `tokens.py`, `stats.py` — pack blocks and measure splits | P1 |
 | `embeddings/` | `bge.py` — `BGEEmbeddingClient` (query prefix, passage prefix, batch size) | P0; indexing calls it |
 | `indexing/` | `indexer.py`, `store.py`, `sparse.py`, `records.py` — batch-embed and upsert Qdrant | P2 |
-| `retrieval/` | `pipeline.py`, `dense.py`, `bm25.py`, `fusion.py`, `rerank.py`, `filters.py` — dense search, BM25, RRF, rerank | P3 |
+| `retrieval/` | `pipeline.py`, `dense.py`, `bm25.py`, `fusion.py`, `rerank.py`, `filters.py`, `hyde.py` — dense search, BM25, RRF, rerank, HyDE query expansion | P3; HyDE P8 |
 | `generation/` | `groq.py`, `pipeline.py`, `context.py`, `prompt.py`, `parse.py`, `types.py` — Groq client, numbered context, citations, insufficient-context signal | P0 client; P4 grounding |
 | `routing/` | `pipeline.py`, `types.py`, `events.py` — best rerank score, then the grounded answer. Stream events are that answer. No web search | P5 |
 | `evaluation/` | `retrieval.py`, `golden.py`, `routing.py`, `generation.py`, `quality.py`, `operational.py`, `harness.py`, `gate.py`, `synthesize.py`, `crosscheck.py` — metrics, the golden files, the harness, the regression gate, and the formula cross-check | P3 retrieval; P4 faithfulness; P5 routing; P6 harness |
@@ -54,9 +54,9 @@ knowledge-intelligence/
 
 ```text
 query
-  → embed (BGE) ──────────────┐
-  → dense search (Qdrant)     │→ RRF fusion → top-N
-  → BM25 search ──────────────┘
+  → [HyDE] LLM → hypothetical passage → embed as passage (BGE) ──┐
+  → embed query (BGE, fallback when HyDE off/fails) ──────────────┤→ dense search (Qdrant) ──┐
+  → BM25 search (original query always) ───────────────────────────────────────────────────────┤→ RRF fusion → top-N
       → cross-encoder rerank → top-k
           → SUFFICIENCY GATE (best rerank probability, then the grounded answer)
               ├─ score below threshold → insufficient-context sentence (no model call)

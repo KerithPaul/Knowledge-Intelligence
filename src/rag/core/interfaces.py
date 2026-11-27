@@ -50,9 +50,15 @@ class LLMClient(ABC):
         *,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        disable_reasoning: bool = False,
         trace: RequestTrace | None = None,
     ) -> LLMResponse:
-        """Return the assistant text and the token and timing counts."""
+        """Return the assistant text and the token and timing counts.
+
+        When disable_reasoning is True, any provider-level reasoning mode
+        (e.g. Groq reasoning_effort) is suppressed for this call. Use for
+        lightweight generation tasks where reasoning overhead wastes tokens.
+        """
 
     def stream(
         self,
@@ -60,6 +66,7 @@ class LLMClient(ABC):
         *,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        disable_reasoning: bool = False,
         trace: RequestTrace | None = None,
     ) -> Iterator[LLMStreamEvent]:
         """Yield text deltas. The default performs one `complete` call.
@@ -72,6 +79,7 @@ class LLMClient(ABC):
             messages,
             temperature=temperature,
             max_tokens=max_tokens,
+            disable_reasoning=disable_reasoning,
             trace=trace,
         )
         yield LLMStreamEvent(

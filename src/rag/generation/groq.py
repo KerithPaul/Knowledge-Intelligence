@@ -85,12 +85,14 @@ class GroqLLMClient(LLMClient):
         *,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        disable_reasoning: bool = False,
         trace: RequestTrace | None = None,
     ) -> LLMResponse:
         kwargs = self._request_kwargs(
             messages,
             temperature=temperature,
             max_tokens=max_tokens,
+            disable_reasoning=disable_reasoning,
             stream=False,
         )
         started = time.perf_counter()
@@ -133,6 +135,7 @@ class GroqLLMClient(LLMClient):
         *,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        disable_reasoning: bool = False,
         trace: RequestTrace | None = None,
     ) -> Iterator[LLMStreamEvent]:
         """Yield provider text deltas. The trace span is `llm.stream`.
@@ -146,6 +149,7 @@ class GroqLLMClient(LLMClient):
             messages,
             temperature=temperature,
             max_tokens=max_tokens,
+            disable_reasoning=disable_reasoning,
             stream=True,
         )
         raw: list[str] = []
@@ -209,6 +213,7 @@ class GroqLLMClient(LLMClient):
         *,
         temperature: float | None,
         max_tokens: int | None,
+        disable_reasoning: bool = False,
         stream: bool,
     ) -> dict[str, Any]:
         if not messages:
@@ -221,10 +226,11 @@ class GroqLLMClient(LLMClient):
                 raise ValueError("message content must be a string")
             payload.append({"role": message.role, "content": message.content})
         extra: dict[str, Any] = {}
-        if self._reasoning_effort is not None:
-            extra["reasoning_effort"] = self._reasoning_effort
-        if self._include_reasoning is not None:
-            extra["include_reasoning"] = self._include_reasoning
+        if not disable_reasoning:
+            if self._reasoning_effort is not None:
+                extra["reasoning_effort"] = self._reasoning_effort
+            if self._include_reasoning is not None:
+                extra["include_reasoning"] = self._include_reasoning
         kwargs: dict[str, Any] = {
             "model": self._model,
             "messages": payload,

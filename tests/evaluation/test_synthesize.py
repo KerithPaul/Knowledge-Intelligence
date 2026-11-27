@@ -71,8 +71,9 @@ class _ScriptedLLM(LLMClient):
     def __init__(self, replies: list[str]) -> None:
         self._replies = list(replies)
 
-    def complete(self, messages, *, temperature=None, max_tokens=None, trace=None):
-        del messages, temperature, max_tokens, trace
+    def complete(self, messages, *, temperature=None, max_tokens=None,
+                 disable_reasoning=False, trace=None):
+        del messages, temperature, max_tokens, disable_reasoning, trace
         return LLMResponse(
             content=self._replies.pop(0),
             model="scripted",

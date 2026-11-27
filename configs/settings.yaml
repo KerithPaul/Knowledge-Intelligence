@@ -56,6 +56,15 @@ retrieval:
   # Lucene BM25. k1 saturates repeated terms. b is the length penalty.
   bm25_k1: 1.2
   bm25_b: 0.75
+  # HyDE: generate a hypothetical answer passage and embed it for dense search.
+  # Bridges the vocabulary gap between natural-language queries and documentation
+  # chunks. BM25 still uses the original query. Adds one LLM call per request.
+  hyde:
+    enabled: true
+    # 400 gives enough room for reasoning-model overhead (~100 tokens) plus
+    # a full 3-5 sentence passage (~150-200 tokens). The old value of 128
+    # left almost nothing after reasoning consumed the budget.
+    max_tokens: 400
 
 generation:
   # How many reranked chunks are copied into the prompt, best first.

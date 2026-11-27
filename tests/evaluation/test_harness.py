@@ -186,8 +186,9 @@ class _ScriptedLLM(LLMClient):
         self._replies = list(replies)
         self.calls: list[tuple[object, object]] = []
 
-    def complete(self, messages, *, temperature=None, max_tokens=None, trace=None):
-        del temperature
+    def complete(self, messages, *, temperature=None, max_tokens=None,
+                 disable_reasoning=False, trace=None):
+        del temperature, disable_reasoning
         self.calls.append((max_tokens, messages[1]))
         if trace is not None:
             trace.record("llm.complete", 1.0, prompt_tokens=3, completion_tokens=2)

@@ -266,7 +266,8 @@ class _ScriptedLLM(LLMClient):
         self._replies = list(replies)
         self.calls: list[list[LLMMessage]] = []
 
-    def complete(self, messages, *, temperature=None, max_tokens=None, trace=None):
+    def complete(self, messages, *, temperature=None, max_tokens=None,
+                 disable_reasoning=False, trace=None):
         self.calls.append(list(messages))
         if trace is not None:
             trace.record("llm.complete", 1.0, model="scripted")

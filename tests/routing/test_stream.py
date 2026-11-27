@@ -154,8 +154,9 @@ class _StreamingLLM(LLMClient):
         self.complete_calls = 0
         self.trace = RequestTrace()
 
-    def complete(self, messages, *, temperature=None, max_tokens=None, trace=None):
-        del messages, temperature, max_tokens
+    def complete(self, messages, *, temperature=None, max_tokens=None,
+                 disable_reasoning=False, trace=None):
+        del messages, temperature, max_tokens, disable_reasoning
         self.complete_calls += 1
         content = "".join("".join(attempt) for attempt in self._attempts)
         self._attempts.clear()
