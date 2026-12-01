@@ -99,6 +99,34 @@ class BM25Index:
             )
         return hits
 
+    def high_idf_terms(
+        self,
+        chunk_ids: set[str],
+        exclude_tokens: set[str],
+        top_n: int,
+    ) -> list[str]:
+        """Return the top_n highest-IDF terms present in the given chunks.
+
+        Tokens already in `exclude_tokens` (the original query) are skipped so
+        expansion only adds new vocabulary. Terms are ranked by IDF descending
+        — rare corpus-wide terms that appear in the feedback documents first.
+        Ties break alphabetically for a stable result.
+        """
+        if top_n <= 0:
+            raise ValueError("top_n must be positive")
+        id_to_idx = {record.chunk_id: idx for idx, record in enumerate(self._records)}
+        doc_indices = {id_to_idx[cid] for cid in chunk_ids if cid in id_to_idx}
+        if not doc_indices:
+            return []
+        term_idf: dict[str, float] = {}
+        for token, postings in self._postings.items():
+            if token in exclude_tokens:
+                continue
+            if any(doc_idx in doc_indices for doc_idx, _ in postings):
+                term_idf[token] = self._idf(len(postings))
+        ranked = sorted(term_idf.items(), key=lambda item: (-item[1], item[0]))
+        return [token for token, _ in ranked[:top_n]]
+
     def _build(self) -> None:
         lengths: list[int] = []
         postings: dict[str, list[tuple[int, int]]] = defaultdict(list)

@@ -30,6 +30,16 @@ def _settings(tmp_path: Path):
             "upsert_batch_size": 8,
             "timeout_seconds": 5,
         },
+        # Pin retrieval settings so tests are isolated from YAML changes.
+        # multi_query and prf are disabled here: these tests verify the core
+        # dense+BM25+RRF+rerank pipeline, not the expansion features.
+        retrieval={
+            "top_n": 20,
+            "top_k": 5,
+            "rrf_k": 60,
+            "multi_query": {"enabled": False},
+            "prf": {"enabled": False},
+        },
     )
 
 
@@ -145,6 +155,60 @@ def test_rerank_can_outrank_a_higher_rrf_score(tmp_path: Path) -> None:
     for span in trace.spans:
         assert "zebra" not in span.attributes.values()
     assert "zebra" not in str([(row.attributes, row.output) for row in sink.rows])
+
+
+class QueryAwareReranker:
+    """Scores a passage by (query, passage). Unlisted pairs score 0."""
+
+    def __init__(self, scores: dict[tuple[str, str], float]) -> None:
+        self.model_name = "fake-reranker"
+        self.scores = scores
+        self.queries: list[str] = []
+
+    def score(self, query: str, passages, *, trace=None) -> list[float]:
+        self.queries.append(query)
+        return [self.scores.get((query, passage), 0.0) for passage in passages]
+
+
+def _multi_query_retriever(tmp_path: Path, *, rerank_all_variants: bool):
+    records = [
+        _record("a.md#0000", "zebra architecture overview"),
+        _record("b.md#0000", "unrelated gardening notes"),
+    ]
+    settings = _settings(tmp_path)
+    settings.retrieval.multi_query.enabled = True
+    settings.retrieval.multi_query.rerank_all_variants = rerank_all_variants
+    embedder = ScriptedEmbedder([1, 0, 0, 0], [[1, 0, 0, 0], [0, 1, 0, 0]])
+    client = QdrantClient(":memory:")
+    index_records(records, embedder=embedder, client=client, settings=settings)
+    # The reranker likes the stripped variant and dislikes the original wording.
+    reranker = QueryAwareReranker(
+        {
+            ("What is zebra architecture?", "zebra architecture overview"): 0.01,
+            ("zebra architecture", "zebra architecture overview"): 0.9,
+        }
+    )
+    retriever = Retriever(
+        records, embedder=embedder, client=client, reranker=reranker, settings=settings
+    )
+    return retriever, reranker
+
+
+def test_rerank_all_variants_keeps_the_best_score_per_chunk(tmp_path: Path) -> None:
+    retriever, reranker = _multi_query_retriever(tmp_path, rerank_all_variants=True)
+    hits = retriever.retrieve("What is zebra architecture?", top_n=2, top_k=2)
+    assert hits[0].chunk_id == "a.md#0000"
+    assert hits[0].rerank_score == pytest.approx(0.9)
+    assert reranker.queries[0] == "What is zebra architecture?"
+    assert "zebra architecture" in reranker.queries
+    assert len(reranker.queries) == 3
+
+
+def test_rerank_scores_only_the_original_query_by_default(tmp_path: Path) -> None:
+    retriever, reranker = _multi_query_retriever(tmp_path, rerank_all_variants=False)
+    hits = retriever.retrieve("What is zebra architecture?", top_n=2, top_k=2)
+    assert reranker.queries == ["What is zebra architecture?"]
+    assert hits[0].rerank_score == pytest.approx(0.01)
 
 
 def test_equal_rerank_scores_keep_the_higher_rrf_score(tmp_path: Path) -> None:

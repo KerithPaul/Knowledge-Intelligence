@@ -81,6 +81,40 @@ class HyDESettings(BaseModel):
     max_tokens: int = Field(default=400, gt=0)
 
 
+class MultiQuerySettings(BaseModel):
+    """Deterministic query reformulations without any LLM call.
+
+    When enabled, the original query expands into up to `max_variants` unique
+    reformulations via template rules (stop-word stripping + intent suffix).
+    Each variant runs its own dense and BM25 searches. All ranked lists are
+    merged by RRF before the reranker. `max_variants` counts the original query,
+    so 3 means original + 2 reformulations at most.
+
+    `rerank_all_variants` makes the reranker score every candidate against
+    every variant and keep the highest score per candidate. A cross-encoder
+    score depends only on the (query, chunk) pair, so without this the
+    reformulations can add candidates but never change a score.
+    """
+
+    enabled: bool = False
+    max_variants: int = Field(default=3, gt=0)
+    rerank_all_variants: bool = False
+
+
+class PRFSettings(BaseModel):
+    """Pseudo-Relevance Feedback for BM25 query expansion.
+
+    When enabled, a lightweight BM25 first-pass search identifies the top
+    `feedback_docs` chunks. High-IDF terms from those chunks that are absent
+    from the original query are appended to it before the main BM25 search.
+    Dense search is unaffected; this only extends the keyword signal.
+    """
+
+    enabled: bool = False
+    feedback_docs: int = Field(default=3, gt=0)
+    expansion_terms: int = Field(default=5, gt=0)
+
+
 class RetrievalSettings(BaseModel):
     """Candidate pool, final cut, RRF constant, and BM25 knobs.
 
@@ -95,6 +129,8 @@ class RetrievalSettings(BaseModel):
     bm25_k1: float = Field(default=1.2, gt=0)
     bm25_b: float = Field(default=0.75, ge=0.0, le=1.0)
     hyde: HyDESettings = Field(default_factory=HyDESettings)
+    multi_query: MultiQuerySettings = Field(default_factory=MultiQuerySettings)
+    prf: PRFSettings = Field(default_factory=PRFSettings)
 
     @model_validator(mode="after")
     def top_k_fits_in_the_candidate_pool(self) -> "RetrievalSettings":

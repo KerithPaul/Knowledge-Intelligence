@@ -60,11 +60,31 @@ retrieval:
   # Bridges the vocabulary gap between natural-language queries and documentation
   # chunks. BM25 still uses the original query. Adds one LLM call per request.
   hyde:
-    enabled: true
+    enabled: false
     # 400 gives enough room for reasoning-model overhead (~100 tokens) plus
     # a full 3-5 sentence passage (~150-200 tokens). The old value of 128
     # left almost nothing after reasoning consumed the budget.
     max_tokens: 400
+  # Multi-query: deterministic query reformulations at zero token cost.
+  # Generates up to max_variants reformulations (original + stop-word-stripped
+  # noun phrase + intent-expanded form). Each variant runs its own dense and
+  # BM25 search; all ranked lists merge via RRF before reranking.
+  multi_query:
+    enabled: true
+    max_variants: 3
+    # Rerank every candidate against every variant and keep the best score.
+    # Without this the reformulations only change the candidate pool, because
+    # the cross-encoder score depends only on the (query, chunk) pair.
+    # Costs max_variants x top_n reranker pairs per request.
+    rerank_all_variants: true
+  # PRF: Pseudo-Relevance Feedback for BM25 query expansion.
+  # A lightweight first-pass BM25 search identifies the top feedback_docs chunks.
+  # High-IDF terms absent from the original query are appended before the main
+  # BM25 search. Dense search is unaffected.
+  prf:
+    enabled: true
+    feedback_docs: 3
+    expansion_terms: 5
 
 generation:
   # How many reranked chunks are copied into the prompt, best first.

@@ -19,11 +19,13 @@ from rag.core.errors import RetrievalError
 from rag.core.interfaces import EmbeddingClient, LLMClient, Reranker
 from rag.core.trace import RequestTrace, open_span
 from rag.indexing.records import ChunkRecord, load_chunk_records, validate_records
-from rag.retrieval.bm25 import BM25Index
-from rag.retrieval.dense import dense_search, require_collection
+from rag.retrieval.bm25 import BM25Hit, BM25Index
+from rag.retrieval.dense import DenseHit, dense_search, require_collection
 from rag.retrieval.filters import MetadataFilter
 from rag.retrieval.fusion import reciprocal_rank_fusion
 from rag.retrieval.hyde import HyDEExpander
+from rag.retrieval.multi_query import MultiQueryExpander
+from rag.retrieval.prf import PRFExpander
 from rag.retrieval.types import RetrievedChunk
 
 
@@ -73,6 +75,21 @@ class Retriever:
             if retrieval.hyde.enabled and llm is not None
             else None
         )
+        self._multi_query: MultiQueryExpander | None = (
+            MultiQueryExpander(max_variants=retrieval.multi_query.max_variants)
+            if retrieval.multi_query.enabled
+            else None
+        )
+        # PRF is built after self._bm25 so it can hold a reference to it.
+        self._prf: PRFExpander | None = (
+            PRFExpander(
+                self._bm25,
+                feedback_docs=retrieval.prf.feedback_docs,
+                expansion_terms=retrieval.prf.expansion_terms,
+            )
+            if retrieval.prf.enabled
+            else None
+        )
 
     def retrieve(
         self,
@@ -96,8 +113,8 @@ class Retriever:
             raise ValueError("top_k must be less than or equal to top_n")
         allowed = self._allowed(metadata_filter)
 
-        # HyDE: embed a hypothetical answer passage instead of the raw query.
-        # Falls back to query embedding when disabled or when the LLM call fails.
+        # HyDE: generate a hypothetical passage to embed for the original query.
+        # Falls back to plain query embedding when disabled or the LLM call fails.
         dense_text = cleaned
         hyde_active = False
         if self._hyde is not None:
@@ -108,37 +125,70 @@ class Retriever:
             if hypothetical is not None:
                 dense_text = hypothetical
 
+        # Multi-query: deterministic reformulations of the original query.
+        # variants[0] is always cleaned; additional variants get query embedding.
+        variants: list[str] = (
+            self._multi_query.expand(cleaned)
+            if self._multi_query is not None
+            else [cleaned]
+        )
+
+        # Dense search: one pass per variant.
+        # variants[0] uses HyDE text (or plain query); rest always use query embedding.
+        all_dense_hits: list[list[DenseHit]] = []
         with open_span(trace, "retrieval.dense", observation="retriever") as span:
-            vector = (
-                self._embedder.embed_passages([dense_text], trace=trace)[0]
-                if hyde_active
-                else self._embedder.embed_query(cleaned, trace=trace)
-            )
-            dense_hits = dense_search(
-                self._client,
-                self._settings.qdrant,
-                vector,
-                limit=pool,
-                metadata_filter=metadata_filter,
-            )
-            for hit in dense_hits:
-                if hit.chunk_id not in self._by_id:
-                    raise RetrievalError(
-                        f"Qdrant returned chunk {hit.chunk_id}, which is not in the chunk file. "
-                        "Run python -m rag.indexing before searching."
+            for i, variant in enumerate(variants):
+                if i == 0:
+                    vec = (
+                        self._embedder.embed_passages([dense_text], trace=trace)[0]
+                        if hyde_active
+                        else self._embedder.embed_query(variant, trace=trace)
                     )
-            span.set(count=len(dense_hits), collection=self._settings.qdrant.collection)
+                else:
+                    vec = self._embedder.embed_query(variant, trace=trace)
+                hits = dense_search(
+                    self._client,
+                    self._settings.qdrant,
+                    vec,
+                    limit=pool,
+                    metadata_filter=metadata_filter,
+                )
+                for hit in hits:
+                    if hit.chunk_id not in self._by_id:
+                        raise RetrievalError(
+                            f"Qdrant returned chunk {hit.chunk_id}, which is not in the chunk file. "
+                            "Run python -m rag.indexing before searching."
+                        )
+                all_dense_hits.append(hits)
+            span.set(
+                count=sum(len(h) for h in all_dense_hits),
+                collection=self._settings.qdrant.collection,
+            )
 
+        # PRF: expand the original query with high-IDF terms from its top BM25 hits.
+        # Dense search is unaffected; this only extends the keyword signal.
+        bm25_base = (
+            self._prf.expand(cleaned, allowed=allowed)
+            if self._prf is not None
+            else cleaned
+        )
+
+        # BM25 search: PRF-expanded original + additional multi-query variants (plain).
+        all_bm25_hits: list[list[BM25Hit]] = []
         with open_span(trace, "retrieval.bm25", observation="retriever") as span:
-            bm25_hits = self._bm25.search(cleaned, limit=pool, allowed=allowed)
-            span.set(count=len(bm25_hits))
+            bm25_queries = [bm25_base] + variants[1:]
+            for bm25_q in bm25_queries:
+                all_bm25_hits.append(self._bm25.search(bm25_q, limit=pool, allowed=allowed))
+            span.set(count=sum(len(h) for h in all_bm25_hits))
 
+        # RRF: merge every dense and BM25 ranked list.
         with open_span(trace, "retrieval.rrf", observation="span") as span:
+            all_rankings = (
+                [[hit.chunk_id for hit in h] for h in all_dense_hits]
+                + [[hit.chunk_id for hit in h] for h in all_bm25_hits]
+            )
             fused = reciprocal_rank_fusion(
-                [
-                    [hit.chunk_id for hit in dense_hits],
-                    [hit.chunk_id for hit in bm25_hits],
-                ],
+                all_rankings,
                 k=self._settings.retrieval.rrf_k,
                 limit=pool,
             )
@@ -148,17 +198,35 @@ class Retriever:
                 span.set(count=0)
             return []
 
-        dense_by_id = {hit.chunk_id: hit for hit in dense_hits}
-        bm25_by_id = {hit.chunk_id: hit for hit in bm25_hits}
+        # Score metadata is taken from the first variant (original query) so the
+        # displayed dense/BM25 ranks reflect the unmodified query, not reformulations.
+        dense_by_id = {hit.chunk_id: hit for hit in all_dense_hits[0]}
+        bm25_by_id = {hit.chunk_id: hit for hit in all_bm25_hits[0]}
         candidates = [
             _fuse_one(chunk_id, score, dense_by_id, bm25_by_id, self._by_id)
             for chunk_id, score in fused
         ]
-        rerank_scores = self._reranker.score(
-            cleaned,
-            [candidate.record.text for candidate in candidates],
-            trace=trace,
+        texts = [candidate.record.text for candidate in candidates]
+        rerank_queries = (
+            variants
+            if self._settings.retrieval.multi_query.rerank_all_variants
+            else [cleaned]
         )
+        # Score every candidate against each query and keep the best score, so
+        # a reformulation the reranker likes can rescue a chunk it dislikes
+        # under the user's original wording.
+        rerank_scores: list[float] = []
+        for index, rerank_query in enumerate(rerank_queries):
+            scores = self._reranker.score(rerank_query, texts, trace=trace)
+            if len(scores) != len(candidates):
+                raise RetrievalError(
+                    f"reranker returned {len(scores)} scores for {len(candidates)} candidates"
+                )
+            rerank_scores = (
+                list(scores)
+                if index == 0
+                else [max(old, new) for old, new in zip(rerank_scores, scores, strict=True)]
+            )
         if len(rerank_scores) != len(candidates):
             raise RetrievalError(
                 f"reranker returned {len(rerank_scores)} scores for {len(candidates)} candidates"
